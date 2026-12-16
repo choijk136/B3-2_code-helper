@@ -230,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
         result = call_api(prompt(args.command, changes, args.reason), key, args.model, args.temperature, args.max_tokens)
         print(f"[DONE] {'커밋 메시지' if args.command == 'commit' else 'PR 초안'} 생성 완료 (API 호출 1회)")
         print(render(args.command, result))
-        print("[INFO] 내용을 검토한 후 직접 적용하세요.")
+        print("[INFO] AI 초안에는 사실 오류나 편향된 표현이 있을 수 있습니다. diff와 테스트 결과를 대조한 후 직접 적용하세요.")
         return 0
     except ToolError as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
