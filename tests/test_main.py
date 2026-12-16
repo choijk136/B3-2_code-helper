@@ -84,5 +84,66 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn("## How to Test", stdout.getvalue())
 
 
+    def test_all_with_real_diff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = Path.cwd()
+            self.addCleanup(os.chdir, previous)
+            os.chdir(tmp)
+            try:
+                subprocess.run(["git", "init", "-q"], check=True)
+                path = Path("한글 파일.py")
+                path.write_text("before\n")
+                subprocess.run(["git", "add", "."], check=True)
+                subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                                "commit", "-qm", "base"], check=True)
+                path.write_text("intermediate\n")
+                subprocess.run(["git", "add", "."], check=True)
+                path.write_text("after\nAI_API_KEY='sensitive_test_value'\n")
+                draft = {"commit": {"title": "수정", "body": ["파일 변경"]},
+                         "pr": {"title": "수정 요청", "why": ["목적"], "what": ["내용"],
+                                "how_to_test": ["확인"]}}
+                response = {"choices": [{"message": {"content": json.dumps(draft)}}]}
+                out = io.StringIO()
+                with patch.dict(os.environ, AI_API_KEY="dummy"), patch.object(
+                    main, "urlopen", return_value=FakeResponse(json.dumps(response).encode())
+                ) as api, contextlib.redirect_stdout(out):
+                    self.assertEqual(main.main(["all", "-safe-mode"]), 0)
+                api.assert_called_once()
+                context = json.loads(api.call_args.args[0].data)["messages"][1]["content"]
+                for part in ("한글 파일.py", "-before", "+after"):
+                    self.assertIn(part, context)
+                self.assertNotIn("sensitive_test_value", context)
+                self.assertNotIn("intermediate", context)
+                for label in ("Commit Message", "PR Title", "## How to Test"):
+                    self.assertIn(label, out.getvalue())
+            finally:
+                os.chdir(previous)
+
+    def test_errors_never_report_success(self):
+        change = main.Changes(" M a", "+x", 1, 1, False)
+        failures = [
+            ({"finish_reason": "length", "message": {"content": "{"}}, "절단"),
+            ({"message": {"content": '{"title":"제목","why":[]}'}}, "불릿"),
+        ]
+        for choice, expected in failures:
+            output = io.StringIO()
+            response = FakeResponse(json.dumps({"choices": [choice]}).encode())
+            with patch.object(main, "collect_changes", return_value=change), patch.dict(
+                os.environ, AI_API_KEY="dummy"
+            ), patch.object(main, "urlopen", return_value=response), contextlib.redirect_stdout(
+                output
+            ), contextlib.redirect_stderr(output):
+                self.assertEqual(main.main(["pr"]), 1)
+            self.assertNotIn("[DONE]", output.getvalue())
+            self.assertIn(expected, output.getvalue())
+
+    def test_safe_limits(self):
+        raw = "".join(f"diff --git a/{i} b/{i}\n+x\n" for i in range(12))
+        self.assertEqual(main.filter_diff(raw, 10, 200)[0].count("diff --git"), 10)
+        limited, omitted = main.filter_diff(raw + "+line\n" * 210, None, 200)
+        self.assertTrue(omitted)
+        self.assertEqual(len(limited.splitlines()), 200)
+
+
 if __name__ == "__main__":
     unittest.main()
